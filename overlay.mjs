@@ -65,7 +65,7 @@ function moveUpdaterTab(source) {
 
 const hooks = new Map([
     ["src/shared/IpcEvents.ts", [
-        ['    BUILD = "VencordBuild",', '    BUILD = "VencordBuild",\n    USER_PLUGINS = "VencordRuUserPlugins",']
+        ['= "VencordBuild",', '= "VencordBuild",\n    USER_PLUGINS = "VencordRuUserPlugins",']
     ]],
     ["src/VencordNative.ts", [
         ["    updater: {", '    updater: {\n        userPlugins: (action: "open" | "build") => invoke<IpcRes<boolean>>(IpcEvents.USER_PLUGINS, action),']
@@ -78,7 +78,7 @@ const hooks = new Map([
         ["    autoUpdate: true,", '    vencordRuLocale: "ru",\n    autoUpdate: true,']
     ]],
     [coreSettings, [
-        ['UpdaterIcon, VesktopSettingsIcon } from "@components/Icons";', 'UpdaterIcon, VesktopSettingsIcon, WebsiteIcon } from "@components/Icons";'],
+        ['import { BackupRestoreIcon,', 'import { WebsiteIcon, BackupRestoreIcon,'],
         ['import { isTruthy } from "@utils/guards";', 'import { isTruthy } from "@utils/guards";\nimport { VencordRuLanguageTab } from "@utils/vencordRuLanguage";'],
         ['useTitle: () => "Vencord Settings"', 'useTitle: () => vencordRu("Vencord Settings")'],
         ["                Icon: UpdaterIcon\n            }),", [
@@ -359,9 +359,18 @@ export async function linkUpdater(root, ts) {
     const path = "src/main/updater/git.ts";
     const file = join(root, path);
     let source = (await readFile(file, "utf8")).replaceAll("\r\n", "\n");
+    // Recent Vencord versions register the updater IPC handlers in index.ts.
+    if (source.includes('import { Updater } from ".";')) {
+        source = [
+            'import { IpcEvents } from "@shared/IpcEvents";',
+            'import { ipcMain } from "electron";',
+            'import { serializeErrors } from "./common";',
+            source
+        ].join("\n");
+    }
     for (const [from, to] of [
         ['import { serializeErrors } from "./common";', 'import gitHash from "~git-hash";\n\nimport { serializeErrors } from "./common";'],
-        ['import { ipcMain } from "electron";', 'import { ipcMain, shell } from "electron";\nimport { existsSync } from "fs";\nimport { mkdir } from "fs/promises";'],
+        ['import { ipcMain } from "electron";', 'import { ipcMain, shell } from "electron";\nimport { existsSync } from "fs";\nimport { mkdir, readFile } from "fs/promises";'],
         ['const VENCORD_SRC_DIR = join(__dirname, "..");', [
             'const VENCORD_SRC_DIR = join(__dirname, "..", "..", "upstream");',
             'const PROJECT = join(__dirname, "..", "..", "..");',
@@ -372,7 +381,7 @@ export async function linkUpdater(root, ts) {
         ['const opts = { cwd: VENCORD_SRC_DIR };\n\n    if (isFlatpak)', 'const opts = { cwd: VENCORD_SRC_DIR, windowsHide: true };\n\n    if (isFlatpak)'],
         ['else return execFile("git", args, opts);', 'else return execFile(existsSync(BUNDLED_GIT) ? BUNDLED_GIT : "git", args, opts);'],
         ['const branch = (await git("branch", "--show-current")).stdout.trim();', 'const branch = "main";'],
-        ['`HEAD...origin/${branch}`', '`${gitHash}...origin/${branch}`'],
+        ['`HEAD...origin/${branch}`', '`${gitHash}..origin/${branch}`'],
         ['async function pull() {\n    const res = await git("pull");\n    return res.stdout.includes("Fast-forward");\n}', [
             'async function runLocalizer(...flags: string[]) {',
             '    const node = existsSync(BUNDLED_NODE) ? BUNDLED_NODE : "node";',
@@ -382,7 +391,16 @@ export async function linkUpdater(root, ts) {
             '    return true;',
             '}',
             '',
-            'const pull = () => runLocalizer();',
+            'let pendingUpdate: Promise<boolean> | undefined;',
+            'async function updateFromMain() {',
+            '    await runLocalizer();',
+            '    const revision = await readFile(join(__dirname, "..", "revision.txt"), "utf8");',
+            '    return !revision.trim().startsWith(gitHash);',
+            '}',
+            '',
+            'function pull() {',
+            '    return pendingUpdate ??= updateFromMain().finally(() => { pendingUpdate = undefined; });',
+            '}',
             '',
             'ipcMain.handle(IpcEvents.USER_PLUGINS, serializeErrors(async (_event, action: unknown) => {',
             '    if (action === "build") return runLocalizer("--plugins-only");',

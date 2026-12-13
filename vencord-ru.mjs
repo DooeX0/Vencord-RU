@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { createServer } from "node:net";
 import { existsSync } from "node:fs";
 import {
-    cp, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile
+    cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
@@ -208,6 +209,22 @@ async function promote(candidate, stage, active = current, backup = previous) {
     }
 }
 
+async function acquireBuildLock() {
+    // Windows releases the named pipe even if Discord terminates the child process.
+    const key = createHash("sha256").update(state.toLowerCase()).digest("hex");
+    const address = process.platform === "win32"
+        ? "\\\\.\\pipe\\vencord-ru-" + key
+        : join(tmpdir(), "vencord-ru-" + key.slice(0, 24) + ".sock");
+    const server = createServer(socket => socket.destroy());
+    await new Promise((resolve, reject) => {
+        server.once("error", error => reject(error.code === "EADDRINUSE"
+            ? new Error("Другая операция Vencord RU уже запущена")
+            : error));
+        server.listen(address, resolve);
+    });
+    return server;
+}
+
 async function main() {
     const { values } = parseArgs({
         options: {
@@ -225,13 +242,8 @@ async function main() {
         throw new Error("Эти параметры нельзя использовать вместе");
     }
     await mkdir(state, { recursive: true });
-    const lockPath = join(state, "build.lock");
-    const lock = await open(lockPath, "wx").catch(error => {
-        if (error.code === "EEXIST") throw new Error(`Другая операция уже запущена: ${lockPath}`);
-        throw error;
-    });
+    const lock = await acquireBuildLock();
     try {
-        await lock.writeFile(String(process.pid));
         if (values.install) {
             if (!await exists(join(current, "dist", "patcher.js"))) throw new Error("Сначала запустите сборку русификатора");
             command(process.execPath, [join(current, "scripts", "runInstaller.mjs"), "--", "--install"], current);
@@ -250,8 +262,7 @@ async function main() {
             await build(values["plugins-only"] ? upstream : await sourceCheckout(values.source), values);
         }
     } finally {
-        await lock.close();
-        await rm(lockPath);
+        lock.close();
     }
 }
 
